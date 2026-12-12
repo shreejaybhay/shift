@@ -115,6 +115,7 @@ export async function addAccount(input: {
   label?: string;
   initialState: "ready" | "active" | "cooling";
   limitHitAt?: number;
+  activatedAt?: number;
 }): Promise<Account> {
   const now = Date.now();
   const db = await openDatabase();
@@ -137,12 +138,17 @@ export async function addAccount(input: {
       }
     }
 
+    const activatedAt =
+      input.initialState === "active"
+        ? (input.activatedAt ?? now)
+        : undefined;
+
     const account: Account = {
       id: createId(),
       email: input.email.trim(),
       label: input.label?.trim() || undefined,
       isActive: input.initialState === "active",
-      activatedAt: input.initialState === "active" ? now : undefined,
+      activatedAt,
       limitHitAt:
         input.initialState === "cooling"
           ? (input.limitHitAt ?? now)
@@ -156,7 +162,7 @@ export async function addAccount(input: {
       makeEvent(
         account,
         "added",
-        account.limitHitAt ?? now,
+        account.limitHitAt ?? activatedAt ?? now,
         account.isActive ? "Added as active" : undefined
       )
     );
@@ -170,7 +176,7 @@ export async function addAccount(input: {
 
 export async function updateAccountDetails(
   id: string,
-  updates: { email: string; label?: string }
+  updates: { email: string; label?: string; activatedAt?: number }
 ): Promise<void> {
   const db = await openDatabase();
   try {
@@ -183,6 +189,10 @@ export async function updateAccountDetails(
       ...existing,
       email: updates.email.trim(),
       label: updates.label?.trim() || undefined,
+      activatedAt:
+        existing.isActive && typeof updates.activatedAt === "number"
+          ? updates.activatedAt
+          : existing.activatedAt,
       updatedAt: Date.now(),
     });
     await txDone(tx);

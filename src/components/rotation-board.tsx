@@ -247,11 +247,13 @@ export function RotationBoard() {
     label?: string;
     initialState: "ready" | "active" | "cooling";
     limitHitAt?: number;
+    activatedAt?: number;
   }) => {
     if (editingAccount) {
       await updateAccountDetails(editingAccount.id, {
         email: data.email,
         label: data.label,
+        activatedAt: data.activatedAt,
       });
       toast.success("Account updated");
     } else {
@@ -694,10 +696,19 @@ export function RotationBoard() {
                             </p>
                           </div>
 
-                          <div className="grid shrink-0 gap-2 sm:w-40">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingAccount(computed.active!.account);
+                              setAccountDialogOpen(true);
+                            }}
+                            title="Adjust activation date"
+                            className="group grid shrink-0 gap-2 rounded-md p-1.5 -m-1.5 text-left transition-colors hover:bg-muted/60 sm:w-44"
+                          >
                             <div className="flex items-center justify-between text-xs">
-                              <span className="text-muted-foreground">
-                                Cycle
+                              <span className="flex items-center gap-1.5 text-muted-foreground">
+                                <span>Cycle</span>
+                                <Pencil className="size-3 opacity-0 transition-opacity group-hover:opacity-100" />
                               </span>
                               <span
                                 className={`font-mono font-medium tabular-nums ${
@@ -729,7 +740,7 @@ export function RotationBoard() {
                                 );
                               })}
                             </div>
-                          </div>
+                          </button>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2.5">

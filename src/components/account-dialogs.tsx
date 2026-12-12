@@ -27,6 +27,7 @@ import {
   type ComputedAccountState,
   formatRemaining,
   formatResetDateTime,
+  getActiveDayNumber,
   getResetTimestamp,
   ROLLING_WINDOW_MS,
   toDatetimeLocalValue,
@@ -47,6 +48,7 @@ interface AccountFormDialogProps {
     label?: string;
     initialState: "ready" | "active" | "cooling";
     limitHitAt?: number;
+    activatedAt?: number;
   }) => Promise<void>;
 }
 
@@ -90,7 +92,13 @@ function AccountFormBody({
   const [hitDateValue, setHitDateValue] = React.useState(() =>
     toDatetimeLocalValue(openedAt)
   );
+  const [activatedDateValue, setActivatedDateValue] = React.useState(() =>
+    toDatetimeLocalValue(editingAccount?.activatedAt ?? openedAt)
+  );
   const [selectedPreset, setSelectedPreset] = React.useState<number | null>(0);
+  const [selectedActivePreset, setSelectedActivePreset] = React.useState<
+    number | null
+  >(editingAccount?.activatedAt ? null : 0);
   const [error, setError] = React.useState<string | null>(null);
   const [saving, setSaving] = React.useState(false);
 
@@ -98,6 +106,19 @@ function AccountFormBody({
     const ms = new Date(hitDateValue).getTime();
     return Number.isNaN(ms) ? openedAt : ms;
   }, [hitDateValue, openedAt]);
+
+  const parsedActivatedMs = React.useMemo(() => {
+    const ms = new Date(activatedDateValue).getTime();
+    return Number.isNaN(ms) ? openedAt : ms;
+  }, [activatedDateValue, openedAt]);
+
+  const showActiveDateControls =
+    (editingAccount && editingAccount.isActive) ||
+    (!editingAccount && initialState === "active");
+
+  const previewCycleDay = getActiveDayNumber(
+    Math.max(0, openedAt - parsedActivatedMs)
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -110,6 +131,10 @@ function AccountFormBody({
       setError("Limit hit time cannot be in the future");
       return;
     }
+    if (showActiveDateControls && parsedActivatedMs > Date.now() + 60_000) {
+      setError("Activation time cannot be in the future");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -118,6 +143,7 @@ function AccountFormBody({
         label: label.trim() || undefined,
         initialState,
         limitHitAt: initialState === "cooling" ? parsedHitMs : undefined,
+        activatedAt: showActiveDateControls ? parsedActivatedMs : undefined,
       });
       onClose();
     } catch (err) {
@@ -252,6 +278,60 @@ function AccountFormBody({
                 </p>
               </div>
             )}
+          </div>
+        )}
+
+        {showActiveDateControls && (
+          <div className="grid gap-2.5 rounded-lg border bg-muted/30 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="acc-activated-date" className="text-xs text-muted-foreground">
+                Activated date
+              </Label>
+              <span className="font-mono text-xs font-medium tabular-nums text-foreground">
+                Day {previewCycleDay} of 7
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1">
+              {[
+                { label: "Today", daysAgo: 0 },
+                { label: "1d ago", daysAgo: 1 },
+                { label: "2d ago", daysAgo: 2 },
+                { label: "4d ago", daysAgo: 4 },
+                { label: "6d ago", daysAgo: 6 },
+              ].map((preset) => {
+                const active = selectedActivePreset === preset.daysAgo;
+                return (
+                  <button
+                    key={preset.daysAgo}
+                    type="button"
+                    onClick={() => {
+                      setSelectedActivePreset(preset.daysAgo);
+                      setActivatedDateValue(
+                        toDatetimeLocalValue(openedAt - preset.daysAgo * DAY_MS)
+                      );
+                    }}
+                    className={`h-7 rounded-md border text-xs font-medium transition-colors ${
+                      active
+                        ? "border-border bg-background text-foreground"
+                        : "border-transparent bg-transparent text-muted-foreground hover:bg-muted hover:text-foreground"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+            <Input
+              id="acc-activated-date"
+              type="datetime-local"
+              value={activatedDateValue}
+              max={toDatetimeLocalValue(openedAt)}
+              onChange={(e) => {
+                setSelectedActivePreset(null);
+                setActivatedDateValue(e.target.value);
+              }}
+              className="h-9 font-mono text-xs"
+            />
           </div>
         )}
 
