@@ -22,12 +22,13 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import type { Account, BackupPayload } from "@/types/rotation";
+import type { Account, BackupPayload, ServiceSlot } from "@/types/rotation";
 import {
   type ComputedAccountState,
   formatRemaining,
   formatResetDateTime,
   getActiveDayNumber,
+  getCadenceDays,
   getResetTimestamp,
   ROLLING_WINDOW_MS,
   toDatetimeLocalValue,
@@ -46,9 +47,11 @@ interface AccountFormDialogProps {
   onSubmit: (data: {
     email: string;
     label?: string;
-    initialState: "ready" | "active" | "cooling";
+    initialState: "ready" | "active" | "cooling" | "protected";
+    activeSlot?: ServiceSlot;
     limitHitAt?: number;
     activatedAt?: number;
+    isProtected?: boolean;
   }) => Promise<void>;
 }
 
@@ -87,8 +90,14 @@ function AccountFormBody({
   const [email, setEmail] = React.useState(editingAccount?.email ?? "");
   const [label, setLabel] = React.useState(editingAccount?.label ?? "");
   const [initialState, setInitialState] = React.useState<
-    "ready" | "active" | "cooling"
+    "ready" | "active" | "cooling" | "protected"
   >("ready");
+  const [activeSlot, setActiveSlot] = React.useState<ServiceSlot>(
+    editingAccount?.activeSlot ?? "app"
+  );
+  const [isProtected, setIsProtected] = React.useState(
+    Boolean(editingAccount?.isProtected)
+  );
   const [hitDateValue, setHitDateValue] = React.useState(() =>
     toDatetimeLocalValue(openedAt)
   );
@@ -113,12 +122,13 @@ function AccountFormBody({
   }, [activatedDateValue, openedAt]);
 
   const showActiveDateControls =
-    (editingAccount && editingAccount.isActive) ||
+    (editingAccount && editingAccount.isActive && !isProtected) ||
     (!editingAccount && initialState === "active");
 
   const previewCycleDay = getActiveDayNumber(
     Math.max(0, openedAt - parsedActivatedMs)
   );
+  const previewCycleTotal = getCadenceDays(activeSlot);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,8 +152,10 @@ function AccountFormBody({
         email: trimmed,
         label: label.trim() || undefined,
         initialState,
+        activeSlot: showActiveDateControls ? activeSlot : undefined,
         limitHitAt: initialState === "cooling" ? parsedHitMs : undefined,
         activatedAt: showActiveDateControls ? parsedActivatedMs : undefined,
+        isProtected: editingAccount ? isProtected : initialState === "protected",
       });
       onClose();
     } catch (err) {
@@ -194,15 +206,16 @@ function AccountFormBody({
           />
         </div>
 
-        {!editingAccount && (
+        {!editingAccount ? (
           <div className="grid gap-2.5">
             <Label>Current status</Label>
-            <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
+            <div className="grid grid-cols-4 gap-1 rounded-lg bg-muted p-1">
               {(
                 [
                   { id: "ready", title: "Ready" },
-                  { id: "active", title: "Active now" },
-                  { id: "cooling", title: "Cooling down" },
+                  { id: "active", title: "Active" },
+                  { id: "cooling", title: "Cooling" },
+                  { id: "protected", title: "Protected" },
                 ] as const
               ).map((opt) => {
                 const selected = initialState === opt.id;
@@ -222,6 +235,12 @@ function AccountFormBody({
                 );
               })}
             </div>
+
+            {initialState === "protected" && (
+              <p className="text-xs text-muted-foreground">
+                Kept in your list for reference and excluded from Jammify rotation
+              </p>
+            )}
 
             {initialState === "cooling" && (
               <div className="grid gap-2.5 rounded-lg border bg-muted/30 p-3">
@@ -279,25 +298,72 @@ function AccountFormBody({
               </div>
             )}
           </div>
+        ) : (
+          <label className="flex cursor-pointer items-start gap-3 rounded-lg border bg-muted/30 p-3">
+            <input
+              type="checkbox"
+              checked={isProtected}
+              onChange={(e) => setIsProtected(e.target.checked)}
+              className="mt-0.5 size-4 rounded border-input accent-primary"
+            />
+            <span className="grid gap-0.5">
+              <span className="text-xs font-medium text-foreground">
+                Protect from Jammify rotation
+              </span>
+              <span className="text-xs text-muted-foreground">
+                Exclude from Ready queue and Next up suggestions (for main or critical API accounts)
+              </span>
+            </span>
+          </label>
         )}
 
         {showActiveDateControls && (
-          <div className="grid gap-2.5 rounded-lg border bg-muted/30 p-3">
+          <div className="grid gap-3 rounded-lg border bg-muted/30 p-3">
+            <div className="grid gap-2">
+              <Label className="text-xs text-muted-foreground">
+                Deployment slot
+              </Label>
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+                {(
+                  [
+                    { id: "app", label: "Jammify App (~7d avg)" },
+                    { id: "api", label: "Jammify API (~14d avg)" },
+                  ] as const
+                ).map((slotOpt) => {
+                  const selected = activeSlot === slotOpt.id;
+                  return (
+                    <button
+                      key={slotOpt.id}
+                      type="button"
+                      onClick={() => setActiveSlot(slotOpt.id)}
+                      className={`h-7 rounded-md text-xs font-medium transition-colors ${
+                        selected
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {slotOpt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <div className="flex items-center justify-between gap-2">
               <Label htmlFor="acc-activated-date" className="text-xs text-muted-foreground">
                 Activated date
               </Label>
               <span className="font-mono text-xs font-medium tabular-nums text-foreground">
-                Day {previewCycleDay} of 7
+                Day {previewCycleDay} (~{previewCycleTotal}d avg)
               </span>
             </div>
             <div className="grid grid-cols-5 gap-1">
               {[
                 { label: "Today", daysAgo: 0 },
                 { label: "1d ago", daysAgo: 1 },
-                { label: "2d ago", daysAgo: 2 },
-                { label: "4d ago", daysAgo: 4 },
-                { label: "6d ago", daysAgo: 6 },
+                { label: "3d ago", daysAgo: 3 },
+                { label: "7d ago", daysAgo: 7 },
+                { label: "12d ago", daysAgo: 12 },
               ].map((preset) => {
                 const active = selectedActivePreset === preset.daysAgo;
                 return (
@@ -537,7 +603,10 @@ function LimitHitFormBody({
 
         {account.isActive && readyAlternatives.length > 0 && (
           <div className="grid gap-2.5">
-            <Label htmlFor="next-active-select">Switch active account to</Label>
+            <Label htmlFor="next-active-select">
+              Switch{" "}
+              {account.activeSlot === "api" ? "Jammify API" : "Jammify App"} to
+            </Label>
             <select
               id="next-active-select"
               value={nextAccountId}

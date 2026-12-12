@@ -3,6 +3,7 @@ import type {
   BackupPayload,
   RotationEvent,
   RotationEventType,
+  ServiceSlot,
 } from "@/types/rotation";
 
 const DB_NAME = "shift-jammify-db";
@@ -113,25 +114,29 @@ function makeEvent(
 export async function addAccount(input: {
   email: string;
   label?: string;
-  initialState: "ready" | "active" | "cooling";
+  initialState: "ready" | "active" | "cooling" | "protected";
+  activeSlot?: ServiceSlot;
   limitHitAt?: number;
   activatedAt?: number;
 }): Promise<Account> {
   const now = Date.now();
+  const slot: ServiceSlot = input.activeSlot ?? "app";
   const db = await openDatabase();
   try {
     const tx = db.transaction([STORE_ACCOUNTS, STORE_EVENTS], "readwrite");
     const accountStore = tx.objectStore(STORE_ACCOUNTS);
     const eventStore = tx.objectStore(STORE_EVENTS);
 
-    // If setting this new account as active, deactivate any currently active account
+    // If setting this new account as active, deactivate only the account in the same slot
     if (input.initialState === "active") {
       const existing = await reqPromise<Account[]>(accountStore.getAll());
       for (const item of existing) {
-        if (item.isActive) {
+        const itemSlot = item.activeSlot ?? "app";
+        if (item.isActive && itemSlot === slot) {
           accountStore.put({
             ...item,
             isActive: false,
+            activeSlot: undefined,
             updatedAt: now,
           });
         }
@@ -148,6 +153,8 @@ export async function addAccount(input: {
       email: input.email.trim(),
       label: input.label?.trim() || undefined,
       isActive: input.initialState === "active",
+      activeSlot: input.initialState === "active" ? slot : undefined,
+      isProtected: input.initialState === "protected",
       activatedAt,
       limitHitAt:
         input.initialState === "cooling"
@@ -163,7 +170,11 @@ export async function addAccount(input: {
         account,
         "added",
         account.limitHitAt ?? activatedAt ?? now,
-        account.isActive ? "Added as active" : undefined
+        account.isActive
+          ? `Added as active (${slot === "api" ? "Jammify API" : "Jammify App"})`
+          : account.isProtected
+            ? "Added as protected"
+            : undefined
       )
     );
 
@@ -176,8 +187,15 @@ export async function addAccount(input: {
 
 export async function updateAccountDetails(
   id: string,
-  updates: { email: string; label?: string; activatedAt?: number }
+  updates: {
+    email: string;
+    label?: string;
+    activatedAt?: number;
+    activeSlot?: ServiceSlot;
+    isProtected?: boolean;
+  }
 ): Promise<void> {
+  const now = Date.now();
   const db = await openDatabase();
   try {
     const tx = db.transaction(STORE_ACCOUNTS, "readwrite");
@@ -185,16 +203,78 @@ export async function updateAccountDetails(
     const existing = await reqPromise<Account | undefined>(store.get(id));
     if (!existing) throw new Error("Account not found.");
 
+    const nextProtected =
+      typeof updates.isProtected === "boolean"
+        ? updates.isProtected
+        : existing.isProtected;
+
+    const nextSlot =
+      existing.isActive && !nextProtected
+        ? (updates.activeSlot ?? existing.activeSlot ?? "app")
+        : undefined;
+
+    if (existing.isActive && !nextProtected && nextSlot) {
+      const all = await reqPromise<Account[]>(store.getAll());
+      for (const item of all) {
+        if (
+          item.id !== id &&
+          item.isActive &&
+          (item.activeSlot ?? "app") === nextSlot
+        ) {
+          store.put({
+            ...item,
+            isActive: false,
+            activeSlot: undefined,
+            updatedAt: now,
+          });
+        }
+      }
+    }
+
     store.put({
       ...existing,
       email: updates.email.trim(),
       label: updates.label?.trim() || undefined,
+      isProtected: nextProtected,
+      isActive: nextProtected ? false : existing.isActive,
+      activeSlot: nextSlot,
       activatedAt:
-        existing.isActive && typeof updates.activatedAt === "number"
+        existing.isActive && !nextProtected && typeof updates.activatedAt === "number"
           ? updates.activatedAt
           : existing.activatedAt,
-      updatedAt: Date.now(),
+      updatedAt: now,
     });
+    await txDone(tx);
+  } finally {
+    db.close();
+  }
+}
+
+export async function setAccountProtected(
+  accountId: string,
+  isProtected: boolean
+): Promise<void> {
+  const now = Date.now();
+  const db = await openDatabase();
+  try {
+    const tx = db.transaction([STORE_ACCOUNTS, STORE_EVENTS], "readwrite");
+    const accountStore = tx.objectStore(STORE_ACCOUNTS);
+    const eventStore = tx.objectStore(STORE_EVENTS);
+    const existing = await reqPromise<Account | undefined>(
+      accountStore.get(accountId)
+    );
+    if (!existing) throw new Error("Account not found.");
+
+    const updated: Account = {
+      ...existing,
+      isProtected,
+      isActive: isProtected ? false : existing.isActive,
+      updatedAt: now,
+    };
+    accountStore.put(updated);
+    eventStore.put(
+      makeEvent(updated, isProtected ? "protected" : "unprotected", now)
+    );
     await txDone(tx);
   } finally {
     db.close();
@@ -212,7 +292,10 @@ export async function deleteAccount(id: string): Promise<void> {
   }
 }
 
-export async function setAccountActive(accountId: string): Promise<void> {
+export async function setAccountActive(
+  accountId: string,
+  slot: ServiceSlot = "app"
+): Promise<void> {
   const now = Date.now();
   const db = await openDatabase();
   try {
@@ -227,22 +310,32 @@ export async function setAccountActive(accountId: string): Promise<void> {
         target = {
           ...item,
           isActive: true,
+          activeSlot: slot,
+          isProtected: false,
           activatedAt: now,
           limitHitAt: undefined,
           updatedAt: now,
         };
         accountStore.put(target);
-      } else if (item.isActive) {
+      } else if (item.isActive && (item.activeSlot ?? "app") === slot) {
         accountStore.put({
           ...item,
           isActive: false,
+          activeSlot: undefined,
           updatedAt: now,
         });
       }
     }
 
     if (!target) throw new Error("Account not found.");
-    eventStore.put(makeEvent(target, "activated", now));
+    eventStore.put(
+      makeEvent(
+        target,
+        "activated",
+        now,
+        slot === "api" ? "Jammify API (14d)" : "Jammify App (7d)"
+      )
+    );
     await txDone(tx);
   } finally {
     db.close();
@@ -266,9 +359,12 @@ export async function markLimitHitAndRotate(params: {
     const hitTarget = all.find((a) => a.id === params.accountId);
     if (!hitTarget) throw new Error("Account not found.");
 
+    const targetSlot: ServiceSlot = hitTarget.activeSlot ?? "app";
+
     const updatedHit: Account = {
       ...hitTarget,
       isActive: false,
+      activeSlot: undefined,
       limitHitAt: params.limitHitAt,
       updatedAt: now,
     };
@@ -282,27 +378,39 @@ export async function markLimitHitAndRotate(params: {
 
     if (nextTarget) {
       for (const item of all) {
-        if (item.id !== params.accountId && item.isActive && item.id !== nextTarget.id) {
-          accountStore.put({ ...item, isActive: false, updatedAt: now });
+        if (
+          item.id !== params.accountId &&
+          item.isActive &&
+          (item.activeSlot ?? "app") === targetSlot &&
+          item.id !== nextTarget.id
+        ) {
+          accountStore.put({
+            ...item,
+            isActive: false,
+            activeSlot: undefined,
+            updatedAt: now,
+          });
         }
       }
       const activatedNext: Account = {
         ...nextTarget,
         isActive: true,
+        activeSlot: targetSlot,
         activatedAt: now,
         limitHitAt: undefined,
         updatedAt: now,
       };
       accountStore.put(activatedNext);
+      const slotLabel = targetSlot === "api" ? "Jammify API" : "Jammify App";
       eventStore.put(
         makeEvent(
           updatedHit,
           "limit_hit",
           params.limitHitAt,
-          `Rotated to ${activatedNext.email}${params.note ? ` · ${params.note}` : ""}`
+          `${slotLabel} rotated to ${activatedNext.email}${params.note ? ` · ${params.note}` : ""}`
         )
       );
-      eventStore.put(makeEvent(activatedNext, "activated", now));
+      eventStore.put(makeEvent(activatedNext, "activated", now, slotLabel));
     } else {
       eventStore.put(
         makeEvent(updatedHit, "limit_hit", params.limitHitAt, params.note)
@@ -386,6 +494,11 @@ export function validateBackupPayload(raw: unknown): BackupPayload {
       email: a.email,
       label: typeof a.label === "string" ? a.label : undefined,
       isActive: Boolean(a.isActive),
+      activeSlot:
+        a.activeSlot === "app" || a.activeSlot === "api"
+          ? a.activeSlot
+          : undefined,
+      isProtected: Boolean(a.isProtected),
       activatedAt:
         typeof a.activatedAt === "number" ? a.activatedAt : undefined,
       limitHitAt: typeof a.limitHitAt === "number" ? a.limitHitAt : undefined,

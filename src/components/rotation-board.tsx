@@ -17,6 +17,8 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Shield,
+  ShieldOff,
   Sun,
   Trash2,
   Upload,
@@ -52,6 +54,7 @@ import {
   importBackup,
   markLimitHitAndRotate,
   setAccountActive,
+  setAccountProtected,
   updateAccountDetails,
   validateBackupPayload,
 } from "@/lib/db";
@@ -64,14 +67,19 @@ import {
   formatRested,
   formatShortDate,
   getActiveDayNumber,
-  ROTATION_CADENCE_DAYS,
+  getCadenceDays,
   sortCoolingAccounts,
   sortReadyAccounts,
 } from "@/lib/countdown";
-import type { Account, BackupPayload, RotationEvent } from "@/types/rotation";
+import type {
+  Account,
+  BackupPayload,
+  RotationEvent,
+  ServiceSlot,
+} from "@/types/rotation";
 
 type NavSection = "queue" | "timeline" | "log";
-type QueueFilter = "all" | "ready" | "cooling";
+type QueueFilter = "all" | "ready" | "cooling" | "protected";
 
 const emptySubscribe = () => () => {};
 
@@ -177,12 +185,17 @@ export function RotationBoard() {
 
   const computed = React.useMemo(() => {
     const states = accounts.map((acc) => computeAccountState(acc, now));
-    const active = states.find((s) => s.status === "active") ?? null;
+    const activeList = states.filter((s) => s.status === "active");
+    const activeApp =
+      activeList.find((s) => s.activeSlot === "app") ?? null;
+    const activeApi =
+      activeList.find((s) => s.activeSlot === "api") ?? null;
     const ready = sortReadyAccounts(states.filter((s) => s.status === "ready"));
     const cooling = sortCoolingAccounts(
       states.filter((s) => s.status === "cooling")
     );
-    return { active, ready, cooling };
+    const protectedList = states.filter((s) => s.status === "protected");
+    return { activeApp, activeApi, activeList, ready, cooling, protectedList };
   }, [accounts, now]);
 
   const query = search.trim().toLowerCase();
@@ -200,12 +213,15 @@ export function RotationBoard() {
       list = [
         ...computed.ready,
         ...computed.cooling,
-        ...(computed.active ? [computed.active] : []),
+        ...computed.activeList,
+        ...computed.protectedList,
       ];
     } else if (queueFilter === "ready") {
       list = computed.ready;
-    } else {
+    } else if (queueFilter === "cooling") {
       list = computed.cooling;
+    } else {
+      list = computed.protectedList;
     }
     return list.filter(matchesQuery);
   }, [computed, queueFilter, matchesQuery]);
@@ -245,15 +261,19 @@ export function RotationBoard() {
   const handleSaveAccount = async (data: {
     email: string;
     label?: string;
-    initialState: "ready" | "active" | "cooling";
+    initialState: "ready" | "active" | "cooling" | "protected";
+    activeSlot?: ServiceSlot;
     limitHitAt?: number;
     activatedAt?: number;
+    isProtected?: boolean;
   }) => {
     if (editingAccount) {
       await updateAccountDetails(editingAccount.id, {
         email: data.email,
         label: data.label,
         activatedAt: data.activatedAt,
+        activeSlot: data.activeSlot,
+        isProtected: data.isProtected,
       });
       toast.success("Account updated");
     } else {
@@ -263,9 +283,24 @@ export function RotationBoard() {
     await refreshData();
   };
 
-  const handleSetActive = async (account: Account) => {
-    await setAccountActive(account.id);
-    toast.success(`${account.email} is now active`);
+  const handleToggleProtected = async (
+    account: Account,
+    isProtected: boolean
+  ) => {
+    await setAccountProtected(account.id, isProtected);
+    toast.success(
+      isProtected
+        ? `${account.email} protected from rotation`
+        : `${account.email} allowed in rotation`
+    );
+    await refreshData();
+  };
+
+  const handleSetActive = async (account: Account, slot: ServiceSlot) => {
+    await setAccountActive(account.id, slot);
+    toast.success(
+      `${account.email} set active for ${slot === "api" ? "Jammify API" : "Jammify App"}`
+    );
     await refreshData();
   };
 
@@ -347,10 +382,6 @@ export function RotationBoard() {
     await refreshData();
   };
 
-  const activeDay = computed.active
-    ? getActiveDayNumber(computed.active.activeDurationMs)
-    : 0;
-
   const sectionTitle =
     navSection === "queue"
       ? "Rotation queue"
@@ -425,7 +456,7 @@ export function RotationBoard() {
                 <span>Active</span>
               </span>
               <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                {computed.active ? 1 : 0}
+                {computed.activeList.length}
               </span>
             </button>
             <button
@@ -462,6 +493,25 @@ export function RotationBoard() {
                 {computed.cooling.length}
               </span>
             </button>
+            {computed.protectedList.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNavSection("queue");
+                  setQueueFilter("protected");
+                  setMobileNavOpen(false);
+                }}
+                className="flex h-8 items-center justify-between rounded-md px-2 text-left transition-colors hover:bg-sidebar-accent"
+              >
+                <span className="flex items-center gap-2.5">
+                  <span className="size-2 rounded-full bg-muted-foreground/60" />
+                  <span>Protected</span>
+                </span>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                  {computed.protectedList.length}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -659,240 +709,42 @@ export function RotationBoard() {
               </div>
             ) : navSection === "queue" ? (
               <>
-                {/* Operational Header: Currently Live (1.65fr) + Next Up (1fr) */}
+                {/* Operational Header: Jammify App (7d) + Jammify API (14d) */}
                 <section
-                  aria-label="Current rotation status"
-                  className="grid gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]"
+                  aria-label="Live Jammify deployments"
+                  className="grid gap-4 lg:grid-cols-2"
                 >
-                  {/* Currently Live Card */}
-                  <div className="flex flex-col justify-between gap-5 rounded-lg border bg-card p-6">
-                    {computed.active ? (
-                      <>
-                        <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-                          <div className="min-w-0 grid gap-1">
-                            <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                              <span className="size-2 rounded-full bg-emerald-500" />
-                              <span className="font-medium text-foreground">
-                                Live
-                              </span>
-                              <span>·</span>
-                              <span className="font-mono tabular-nums">
-                                Activated{" "}
-                                {computed.active.account.activatedAt
-                                  ? formatMonthDay(
-                                      computed.active.account.activatedAt
-                                    )
-                                  : "Today"}
-                              </span>
-                            </div>
+                  <LiveSlotCard
+                    title="Jammify App"
+                    slot="app"
+                    cadenceDays={7}
+                    activeItem={computed.activeApp}
+                    nextReady={nextReady}
+                    copiedId={copiedId}
+                    onCopy={copyEmail}
+                    onLogLimitHit={(acc) => setLimitHitTarget(acc)}
+                    onEditCycle={(acc) => {
+                      setEditingAccount(acc);
+                      setAccountDialogOpen(true);
+                    }}
+                    onAssignNext={(acc) => handleSetActive(acc, "app")}
+                  />
 
-                            <h2 className="mt-1 truncate text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
-                              {computed.active.account.label ||
-                                computed.active.account.email}
-                            </h2>
-
-                            <p className="truncate font-mono text-sm text-muted-foreground">
-                              {computed.active.account.email}
-                            </p>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingAccount(computed.active!.account);
-                              setAccountDialogOpen(true);
-                            }}
-                            title="Adjust activation date"
-                            className="group grid shrink-0 gap-2 rounded-md p-1.5 -m-1.5 text-left transition-colors hover:bg-muted/60 sm:w-44"
-                          >
-                            <div className="flex items-center justify-between text-xs">
-                              <span className="flex items-center gap-1.5 text-muted-foreground">
-                                <span>Cycle</span>
-                                <Pencil className="size-3 opacity-0 transition-opacity group-hover:opacity-100" />
-                              </span>
-                              <span
-                                className={`font-mono font-medium tabular-nums ${
-                                  activeDay >= ROTATION_CADENCE_DAYS
-                                    ? "text-amber-600 dark:text-amber-400"
-                                    : "text-foreground"
-                                }`}
-                              >
-                                Day {activeDay} of 7
-                              </span>
-                            </div>
-                            <div
-                              className="grid grid-cols-7 gap-1"
-                              aria-hidden="true"
-                            >
-                              {Array.from({ length: 7 }, (_, i) => {
-                                const filled = i < Math.min(7, activeDay);
-                                return (
-                                  <span
-                                    key={i}
-                                    className={`h-1.5 rounded-xs ${
-                                      filled
-                                        ? activeDay >= ROTATION_CADENCE_DAYS
-                                          ? "bg-amber-500"
-                                          : "bg-primary"
-                                        : "bg-muted"
-                                    }`}
-                                  />
-                                );
-                              })}
-                            </div>
-                          </button>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <Button
-                            onClick={() =>
-                              setLimitHitTarget(computed.active!.account)
-                            }
-                            className="gap-2"
-                          >
-                            <RotateCcw className="size-4" />
-                            <span>Log limit hit</span>
-                          </Button>
-                          <Button
-                            variant="outline"
-                            onClick={() =>
-                              copyEmail(
-                                computed.active!.account.id,
-                                computed.active!.account.email
-                              )
-                            }
-                            className="gap-2"
-                          >
-                            {copiedId === computed.active.account.id ? (
-                              <Check className="size-4 text-primary" />
-                            ) : (
-                              <Copy className="size-4" />
-                            )}
-                            <span>
-                              {copiedId === computed.active.account.id
-                                ? "Copied"
-                                : "Copy email"}
-                            </span>
-                          </Button>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="flex h-full flex-col justify-between gap-4">
-                        <div>
-                          <p className="text-sm font-medium text-foreground">
-                            No active account
-                          </p>
-                          <p className="mt-1 text-sm text-muted-foreground">
-                            Select a ready account to mark it as live for Jammify.
-                          </p>
-                        </div>
-                        {nextReady && (
-                          <div>
-                            <Button
-                              onClick={() => handleSetActive(nextReady.account)}
-                              className="gap-2"
-                            >
-                              <ArrowRightLeft className="size-4" />
-                              <span>
-                                Set{" "}
-                                {nextReady.account.label ||
-                                  nextReady.account.email}{" "}
-                                active
-                              </span>
-                            </Button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Next Ready Card */}
-                  <div className="flex flex-col justify-between gap-5 rounded-lg border bg-card p-6">
-                    {nextReady ? (
-                      <>
-                        <div className="min-w-0 grid gap-1">
-                          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-                            <span className="flex items-center gap-2">
-                              <span className="size-2 rounded-full bg-emerald-500" />
-                              <span className="font-medium text-foreground">
-                                Next up
-                              </span>
-                            </span>
-                            <span className="font-mono tabular-nums">
-                              {nextReady.resetAt !== null
-                                ? formatRested(nextReady.restedMs, true)
-                                : "Never used"}
-                            </span>
-                          </div>
-
-                          <h3 className="mt-1 truncate text-lg font-semibold tracking-tight text-foreground">
-                            {nextReady.account.label || nextReady.account.email}
-                          </h3>
-
-                          <p className="truncate font-mono text-sm text-muted-foreground">
-                            {nextReady.account.email}
-                          </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <Button
-                            variant="secondary"
-                            onClick={() => handleSetActive(nextReady.account)}
-                            className="gap-2"
-                          >
-                            <ArrowRightLeft className="size-4" />
-                            <span>Switch now</span>
-                          </Button>
-                          <Button
-                            variant="outline"
-                            onClick={() =>
-                              copyEmail(
-                                nextReady.account.id,
-                                nextReady.account.email
-                              )
-                            }
-                            className="gap-2"
-                          >
-                            {copiedId === nextReady.account.id ? (
-                              <Check className="size-4 text-primary" />
-                            ) : (
-                              <Copy className="size-4" />
-                            )}
-                            <span>
-                              {copiedId === nextReady.account.id
-                                ? "Copied"
-                                : "Copy"}
-                            </span>
-                          </Button>
-                        </div>
-                      </>
-                    ) : (
-                      <div className="flex h-full flex-col justify-between gap-2">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <span className="size-2 rounded-full bg-amber-500" />
-                          <span className="font-medium text-foreground">
-                            Next up
-                          </span>
-                        </div>
-                        {filteredCooling[0] ? (
-                          <div>
-                            <p className="truncate text-sm font-medium text-foreground">
-                              {filteredCooling[0].account.label ||
-                                filteredCooling[0].account.email}
-                            </p>
-                            <p className="mt-1 font-mono text-xs tabular-nums text-muted-foreground">
-                              Resets in{" "}
-                              {formatRemaining(filteredCooling[0].remainingMs)}
-                            </p>
-                          </div>
-                        ) : (
-                          <p className="text-sm text-muted-foreground">
-                            No ready accounts in queue
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <LiveSlotCard
+                    title="Jammify API"
+                    slot="api"
+                    cadenceDays={14}
+                    activeItem={computed.activeApi}
+                    nextReady={nextReady}
+                    copiedId={copiedId}
+                    onCopy={copyEmail}
+                    onLogLimitHit={(acc) => setLimitHitTarget(acc)}
+                    onEditCycle={(acc) => {
+                      setEditingAccount(acc);
+                      setAccountDialogOpen(true);
+                    }}
+                    onAssignNext={(acc) => handleSetActive(acc, "api")}
+                  />
                 </section>
 
                 {/* Unified Queue List */}
@@ -912,6 +764,11 @@ export function RotationBoard() {
                         <TabsTrigger value="cooling" className="px-3 text-sm">
                           Cooling ({computed.cooling.length})
                         </TabsTrigger>
+                        {computed.protectedList.length > 0 && (
+                          <TabsTrigger value="protected" className="px-3 text-sm">
+                            Protected ({computed.protectedList.length})
+                          </TabsTrigger>
+                        )}
                       </TabsList>
                     </Tabs>
 
@@ -946,7 +803,9 @@ export function RotationBoard() {
                             onCopy={() =>
                               copyEmail(item.account.id, item.account.email)
                             }
-                            onSetActive={() => handleSetActive(item.account)}
+                            onSetActive={(slot) =>
+                              handleSetActive(item.account, slot)
+                            }
                             onMarkLimitHit={() =>
                               setLimitHitTarget(item.account)
                             }
@@ -957,6 +816,9 @@ export function RotationBoard() {
                               setEditingAccount(item.account);
                               setAccountDialogOpen(true);
                             }}
+                            onToggleProtected={(nextProtected) =>
+                              handleToggleProtected(item.account, nextProtected)
+                            }
                             onDelete={() => setDeleteTarget(item.account)}
                           />
                         ))}
@@ -1170,6 +1032,168 @@ export function RotationBoard() {
 /* Subcomponents                                                              */
 /* -------------------------------------------------------------------------- */
 
+function LiveSlotCard({
+  title,
+  slot,
+  cadenceDays,
+  activeItem,
+  nextReady,
+  copiedId,
+  onCopy,
+  onLogLimitHit,
+  onEditCycle,
+  onAssignNext,
+}: {
+  title: string;
+  slot: ServiceSlot;
+  cadenceDays: number;
+  activeItem: ComputedAccountState | null;
+  nextReady: ComputedAccountState | null;
+  copiedId: string | null;
+  onCopy: (id: string, email: string) => void;
+  onLogLimitHit: (account: Account) => void;
+  onEditCycle: (account: Account) => void;
+  onAssignNext: (account: Account) => void;
+}) {
+  const activeDay = activeItem
+    ? getActiveDayNumber(activeItem.activeDurationMs)
+    : 0;
+  const warnThreshold = cadenceDays - 1;
+  const isNearLimit = activeDay >= warnThreshold;
+
+  return (
+    <div className="flex flex-col justify-between gap-5 rounded-lg border bg-card p-6">
+      {activeItem ? (
+        <>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0 grid gap-1">
+              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="size-2 rounded-full bg-emerald-500" />
+                <span className="font-medium text-foreground">{title}</span>
+                <span>·</span>
+                <span className="font-mono tabular-nums">
+                  Activated{" "}
+                  {activeItem.account.activatedAt
+                    ? formatMonthDay(activeItem.account.activatedAt)
+                    : "Today"}
+                </span>
+              </div>
+
+              <h2 className="mt-1 truncate text-xl font-semibold tracking-tight text-foreground">
+                {activeItem.account.label || activeItem.account.email}
+              </h2>
+
+              <p className="truncate font-mono text-sm text-muted-foreground">
+                {activeItem.account.email}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onEditCycle(activeItem.account)}
+              title="Adjust activation date"
+              className="group grid shrink-0 gap-2 rounded-md p-1.5 -m-1.5 text-left transition-colors hover:bg-muted/60 sm:min-w-48"
+            >
+              <div className="flex items-center justify-between gap-4 text-xs whitespace-nowrap">
+                <span className="flex items-center gap-1.5 text-muted-foreground">
+                  <span>Uptime</span>
+                  <Pencil className="size-3 opacity-0 transition-opacity group-hover:opacity-100" />
+                </span>
+                <span
+                  className={`font-mono font-medium tabular-nums ${
+                    isNearLimit
+                      ? "text-amber-600 dark:text-amber-400"
+                      : "text-foreground"
+                  }`}
+                >
+                  Day {activeDay} (~{cadenceDays}d avg)
+                </span>
+              </div>
+              <div
+                className={`grid gap-1 ${
+                  cadenceDays === 14 ? "grid-cols-14" : "grid-cols-7"
+                }`}
+                aria-hidden="true"
+              >
+                {Array.from({ length: cadenceDays }, (_, i) => {
+                  const filled = i < Math.min(cadenceDays, activeDay);
+                  return (
+                    <span
+                      key={i}
+                      className={`h-1.5 rounded-xs ${
+                        filled
+                          ? isNearLimit
+                            ? "bg-amber-500"
+                            : "bg-primary"
+                          : "bg-muted"
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Button
+              onClick={() => onLogLimitHit(activeItem.account)}
+              className="gap-2"
+            >
+              <RotateCcw className="size-4" />
+              <span>Log limit hit</span>
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() =>
+                onCopy(activeItem.account.id, activeItem.account.email)
+              }
+              className="gap-2"
+            >
+              {copiedId === activeItem.account.id ? (
+                <Check className="size-4 text-primary" />
+              ) : (
+                <Copy className="size-4" />
+              )}
+              <span>
+                {copiedId === activeItem.account.id ? "Copied" : "Copy email"}
+              </span>
+            </Button>
+          </div>
+        </>
+      ) : (
+        <div className="flex h-full flex-col justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="size-2 rounded-full bg-muted-foreground/50" />
+              <span className="font-medium text-foreground">{title}</span>
+              <span>·</span>
+              <span className="font-mono">~{cadenceDays}d avg</span>
+            </div>
+            <p className="mt-2 text-sm text-muted-foreground">
+              No account assigned to {title}.
+            </p>
+          </div>
+          {nextReady && (
+            <div>
+              <Button
+                variant={slot === "app" ? "default" : "secondary"}
+                onClick={() => onAssignNext(nextReady.account)}
+                className="gap-2"
+              >
+                <ArrowRightLeft className="size-4" />
+                <span>
+                  Set {nextReady.account.label || nextReady.account.email} for{" "}
+                  {slot === "api" ? "API" : "App"}
+                </span>
+              </Button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SidebarNavButton({
   active,
   icon,
@@ -1230,13 +1254,25 @@ function StatusLabel({ status }: { status: ComputedAccountState["status"] }) {
       ? "bg-emerald-500"
       : status === "cooling"
         ? "bg-amber-500"
-        : "bg-primary";
+        : status === "active"
+          ? "bg-primary"
+          : "bg-muted-foreground/60";
 
   const text =
-    status === "ready" ? "Ready" : status === "cooling" ? "Cooling" : "Live";
+    status === "ready"
+      ? "Ready"
+      : status === "cooling"
+        ? "Cooling"
+        : status === "active"
+          ? "Live"
+          : "Protected";
 
   return (
-    <span className="inline-flex items-center gap-2 font-mono text-xs font-medium text-foreground">
+    <span
+      className={`inline-flex items-center gap-2 font-mono text-xs font-medium ${
+        status === "protected" ? "text-muted-foreground" : "text-foreground"
+      }`}
+    >
       <span className={`size-2 rounded-full ${dotColor}`} />
       <span>{text}</span>
     </span>
@@ -1251,20 +1287,23 @@ function AccountQueueRow({
   onMarkLimitHit,
   onClearCooldown,
   onEdit,
+  onToggleProtected,
   onDelete,
 }: {
   item: ComputedAccountState;
   isCopied: boolean;
   onCopy: () => void;
-  onSetActive: () => void;
+  onSetActive: (slot: ServiceSlot) => void;
   onMarkLimitHit: () => void;
   onClearCooldown: () => void;
   onEdit: () => void;
+  onToggleProtected: (isProtected: boolean) => void;
   onDelete: () => void;
 }) {
   const {
     account,
     status,
+    activeSlot,
     remainingMs,
     resetAt,
     cooldownProgress,
@@ -1273,6 +1312,7 @@ function AccountQueueRow({
   } = item;
 
   const activeDay = getActiveDayNumber(activeDurationMs);
+  const cadenceDays = getCadenceDays(activeSlot);
 
   return (
     <div
@@ -1320,7 +1360,12 @@ function AccountQueueRow({
         )}
         {status === "active" && (
           <p className="truncate font-mono text-xs font-medium tabular-nums text-foreground">
-            Day {activeDay} of 7
+            {activeSlot === "api" ? "API" : "App"} · Day {activeDay} (~{cadenceDays}d avg)
+          </p>
+        )}
+        {status === "protected" && (
+          <p className="truncate font-mono text-xs text-muted-foreground">
+            Excluded from rotation
           </p>
         )}
       </div>
@@ -1343,14 +1388,31 @@ function AccountQueueRow({
             {account.activatedAt ? formatMonthDay(account.activatedAt) : "Today"}
           </span>
         )}
+        {status === "protected" && (
+          <span className="font-mono text-xs text-muted-foreground">—</span>
+        )}
       </div>
 
       {/* Column 5: Fixed-width aligned actions */}
       <div className="flex items-center justify-end gap-1.5">
         {status === "ready" && (
-          <Button variant="outline" size="xs" onClick={onSetActive}>
-            Set active
-          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={<Button variant="outline" size="xs" />}
+            >
+              Set active
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onClick={() => onSetActive("app")}>
+                <ArrowRightLeft className="size-4" />
+                Jammify App (~7d avg)
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={() => onSetActive("api")}>
+                <ArrowRightLeft className="size-4" />
+                Jammify API (~14d avg)
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         )}
         {status === "cooling" && (
           <Button variant="ghost" size="xs" onClick={onMarkLimitHit}>
@@ -1383,11 +1445,13 @@ function AccountQueueRow({
           >
             <MoreHorizontal className="size-4 text-muted-foreground" />
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-48">
-            <DropdownMenuItem onClick={onMarkLimitHit}>
-              <Clock className="size-4" />
-              {status === "cooling" ? "Adjust limit date" : "Log limit hit"}
-            </DropdownMenuItem>
+          <DropdownMenuContent align="end" className="w-52">
+            {status !== "protected" && (
+              <DropdownMenuItem onClick={onMarkLimitHit}>
+                <Clock className="size-4" />
+                {status === "cooling" ? "Adjust limit date" : "Log limit hit"}
+              </DropdownMenuItem>
+            )}
             {status === "cooling" && (
               <DropdownMenuItem onClick={onClearCooldown}>
                 <RotateCcw className="size-4" />
@@ -1395,9 +1459,26 @@ function AccountQueueRow({
               </DropdownMenuItem>
             )}
             {status === "cooling" && (
-              <DropdownMenuItem onClick={onSetActive}>
-                <ArrowRightLeft className="size-4" />
-                Force set active
+              <>
+                <DropdownMenuItem onClick={() => onSetActive("app")}>
+                  <ArrowRightLeft className="size-4" />
+                  Force set for App (~7d avg)
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => onSetActive("api")}>
+                  <ArrowRightLeft className="size-4" />
+                  Force set for API (~14d avg)
+                </DropdownMenuItem>
+              </>
+            )}
+            {status === "protected" ? (
+              <DropdownMenuItem onClick={() => onToggleProtected(false)}>
+                <ShieldOff className="size-4" />
+                Allow in rotation
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem onClick={() => onToggleProtected(true)}>
+                <Shield className="size-4" />
+                Protect from rotation
               </DropdownMenuItem>
             )}
             <DropdownMenuItem onClick={onEdit}>
@@ -1444,6 +1525,20 @@ function EventLabel({ type }: { type: RotationEvent["type"] }) {
         <span className="inline-flex items-center gap-1.5 font-mono text-xs font-medium text-muted-foreground">
           <span className="size-1.5 rounded-full bg-muted-foreground" />
           Added
+        </span>
+      );
+    case "protected":
+      return (
+        <span className="inline-flex items-center gap-1.5 font-mono text-xs font-medium text-muted-foreground">
+          <span className="size-1.5 rounded-full bg-muted-foreground/60" />
+          Protected
+        </span>
+      );
+    case "unprotected":
+      return (
+        <span className="inline-flex items-center gap-1.5 font-mono text-xs font-medium text-foreground">
+          <span className="size-1.5 rounded-full bg-emerald-500" />
+          Allowed
         </span>
       );
   }

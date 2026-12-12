@@ -1,12 +1,20 @@
-import type { Account, AccountStatus } from "@/types/rotation";
+import type { Account, AccountStatus, ServiceSlot } from "@/types/rotation";
 
 export const ROLLING_WINDOW_DAYS = 30;
 export const ROLLING_WINDOW_MS = ROLLING_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 export const ROTATION_CADENCE_DAYS = 6;
+export const APP_CADENCE_DAYS = 7;
+export const API_CADENCE_DAYS = 14;
+
+export function getCadenceDays(slot?: ServiceSlot | null): number {
+  return slot === "api" ? API_CADENCE_DAYS : APP_CADENCE_DAYS;
+}
 
 export interface ComputedAccountState {
   account: Account;
   status: AccountStatus;
+  /** Active slot if currently live ("app" | "api"), otherwise null */
+  activeSlot: ServiceSlot | null;
   /** Epoch ms when the 30-day window finishes (if limitHitAt is set) */
   resetAt: number | null;
   /** Milliseconds remaining until reset (0 if ready) */
@@ -37,10 +45,24 @@ export function computeAccountState(
       ? Math.max(0, now - account.activatedAt)
       : 0;
 
+  if (account.isProtected && !account.isActive) {
+    return {
+      account,
+      status: "protected",
+      activeSlot: null,
+      resetAt,
+      remainingMs: 0,
+      cooldownProgress: 100,
+      restedMs: 0,
+      activeDurationMs: 0,
+    };
+  }
+
   if (account.isActive) {
     return {
       account,
       status: "active",
+      activeSlot: account.activeSlot ?? "app",
       resetAt,
       remainingMs: resetAt ? Math.max(0, resetAt - now) : 0,
       cooldownProgress: 100,
@@ -59,6 +81,7 @@ export function computeAccountState(
     return {
       account,
       status: "cooling",
+      activeSlot: null,
       resetAt,
       remainingMs,
       cooldownProgress,
@@ -75,6 +98,7 @@ export function computeAccountState(
   return {
     account,
     status: "ready",
+    activeSlot: null,
     resetAt,
     remainingMs: 0,
     cooldownProgress: 100,

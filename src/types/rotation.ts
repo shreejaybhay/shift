@@ -1,4 +1,5 @@
-export type AccountStatus = "active" | "cooling" | "ready";
+export type AccountStatus = "active" | "cooling" | "ready" | "protected";
+export type ServiceSlot = "app" | "api";
 
 export interface Account {
   id: string;
@@ -6,6 +7,10 @@ export interface Account {
   label?: string;
   /** True when this account is currently live for Jammify */
   isActive: boolean;
+  /** Which Jammify deployment this active account is serving ("app" = 7d, "api" = 14d) */
+  activeSlot?: ServiceSlot;
+  /** True when excluded from Jammify rotation (e.g. main account / critical APIs) */
+  isProtected?: boolean;
   /** Epoch ms when this account was set active */
   activatedAt?: number;
   /** Epoch ms when the 30-day limit was hit (null/undefined if never hit or manually cleared) */
@@ -16,7 +21,13 @@ export interface Account {
   updatedAt: number;
 }
 
-export type RotationEventType = "limit_hit" | "activated" | "reset_cleared" | "added";
+export type RotationEventType =
+  | "limit_hit"
+  | "activated"
+  | "reset_cleared"
+  | "added"
+  | "protected"
+  | "unprotected";
 
 export interface RotationEvent {
   id: string;
