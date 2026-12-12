@@ -140,8 +140,8 @@ function AccountFormBody({
         </DialogDescription>
       </DialogHeader>
 
-      <div className="grid gap-4">
-        <div className="grid gap-1.5">
+      <div className="grid gap-5">
+        <div className="grid gap-2.5">
           <Label htmlFor="acc-email">Email address</Label>
           <Input
             id="acc-email"
@@ -155,7 +155,7 @@ function AccountFormBody({
           />
         </div>
 
-        <div className="grid gap-1.5">
+        <div className="grid gap-2.5">
           <Label htmlFor="acc-label">
             Label <span className="text-muted-foreground font-normal">(optional)</span>
           </Label>
@@ -169,7 +169,7 @@ function AccountFormBody({
         </div>
 
         {!editingAccount && (
-          <div className="grid gap-2">
+          <div className="grid gap-2.5">
             <Label>Current status</Label>
             <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1">
               {(
@@ -231,7 +231,7 @@ function AccountFormBody({
                     );
                   })}
                 </div>
-                <div className="grid gap-1">
+                <div className="grid gap-2.5">
                   <Label htmlFor="acc-hit-date" className="text-xs text-muted-foreground">
                     Limit hit date
                   </Label>
@@ -393,8 +393,8 @@ function LimitHitFormBody({
         </DialogDescription>
       </DialogHeader>
 
-      <div className="grid gap-4">
-        <div className="grid gap-2">
+      <div className="grid gap-5">
+        <div className="grid gap-2.5">
           <Label>When did the limit hit?</Label>
           <div className="grid grid-cols-5 gap-1 rounded-lg bg-muted p-1">
             {[
@@ -456,7 +456,7 @@ function LimitHitFormBody({
         </div>
 
         {account.isActive && readyAlternatives.length > 0 && (
-          <div className="grid gap-1.5">
+          <div className="grid gap-2.5">
             <Label htmlFor="next-active-select">Switch active account to</Label>
             <select
               id="next-active-select"
@@ -476,7 +476,7 @@ function LimitHitFormBody({
           </div>
         )}
 
-        <div className="grid gap-1.5">
+        <div className="grid gap-2.5">
           <Label htmlFor="hit-note">
             Note <span className="text-muted-foreground font-normal">(optional)</span>
           </Label>
